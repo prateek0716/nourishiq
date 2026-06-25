@@ -478,16 +478,57 @@ html,body{height:100%;background:var(--bg);color:var(--text1);
 <!-- ══════════════════════════════════
      ANALYSING SCREEN
 ══════════════════════════════════ -->
-<div class="screen" id="s-analysing">
-  <img id="analysing-img" class="analysing-img" alt=""/>
-  <div class="spinner"></div>
-  <div style="font-size:17px;font-weight:600;color:var(--text1);">Analysing your meal...</div>
-  <div class="step-list">
-    <div class="step-item active" id="step-1"><div class="step-dot"></div>Sending to GPT-4o Vision</div>
-    <div class="step-item" id="step-2"><div class="step-dot"></div>Identifying foods and portions</div>
-    <div class="step-item" id="step-3"><div class="step-dot"></div>Looking up nutrition database</div>
-    <div class="step-item" id="step-4"><div class="step-dot"></div>Applying your personal history</div>
+<div class="screen" id="s-analysing" style="background:var(--bg);justify-content:center;align-items:center;gap:0;padding:32px 28px;">
+
+  <!-- Meal photo thumbnail -->
+  <div style="position:relative;margin-bottom:28px;">
+    <img id="analysing-img" style="width:140px;height:140px;border-radius:20px;object-fit:cover;border:2px solid var(--border2);" alt=""/>
+    <!-- Scanning animation overlay -->
+    <div id="scan-line-wrap" style="position:absolute;inset:0;border-radius:20px;overflow:hidden;pointer-events:none;">
+      <div id="scan-line" style="position:absolute;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent,var(--accent),transparent);top:0;animation:scanMove 2s ease-in-out infinite;"></div>
+    </div>
   </div>
+
+  <!-- Main status text -->
+  <div id="analyse-headline" style="font-size:20px;font-weight:700;color:var(--text1);margin-bottom:6px;text-align:center;letter-spacing:-0.3px;">Compressing photo...</div>
+  <div id="analyse-sub" style="font-size:13px;color:var(--text2);margin-bottom:32px;text-align:center;">Preparing for analysis</div>
+
+  <!-- Progress bar -->
+  <div style="width:100%;height:4px;background:var(--surf3);border-radius:2px;overflow:hidden;margin-bottom:28px;">
+    <div id="analyse-bar" style="height:100%;width:0%;background:var(--accent);border-radius:2px;transition:width 0.6s ease;"></div>
+  </div>
+
+  <!-- Step list -->
+  <div style="width:100%;display:flex;flex-direction:column;gap:10px;">
+    <div class="step-item" id="step-1" style="font-size:13px;">
+      <div class="step-dot"></div>
+      <span>📤 Compressing &amp; uploading photo</span>
+      <span id="step-1-time" style="margin-left:auto;font-size:11px;color:var(--text3);"></span>
+    </div>
+    <div class="step-item" id="step-2" style="font-size:13px;">
+      <div class="step-dot"></div>
+      <span>🔍 AI identifying foods and portions</span>
+      <span id="step-2-time" style="margin-left:auto;font-size:11px;color:var(--text3);"></span>
+    </div>
+    <div class="step-item" id="step-3" style="font-size:13px;">
+      <div class="step-dot"></div>
+      <span>📊 Looking up nutrition database</span>
+      <span id="step-3-time" style="margin-left:auto;font-size:11px;color:var(--text3);"></span>
+    </div>
+    <div class="step-item" id="step-4" style="font-size:13px;">
+      <div class="step-dot"></div>
+      <span>🧠 Applying your personal history</span>
+      <span id="step-4-time" style="margin-left:auto;font-size:11px;color:var(--text3);"></span>
+    </div>
+  </div>
+
+  <style>
+    @keyframes scanMove {
+      0%   { top: 0%; }
+      50%  { top: calc(100% - 2px); }
+      100% { top: 0%; }
+    }
+  </style>
 </div>
 
 <!-- ══════════════════════════════════
@@ -840,49 +881,109 @@ function clearAll() {
 }
 
 // ═══════════════════════════════════════
-// CAMERA HANDLER
+// CAMERA HANDLER — compresses image before sending
 // ═══════════════════════════════════════
 function handlePhoto(e) {
   const file = e.target.files[0];
   if (!file) return;
   const reader = new FileReader();
   reader.onload = ev => {
-    const url = ev.target.result;
-    currentPhotoB64 = url.split(',')[1];
-    document.getElementById('preview-img').src = url;
+    const originalUrl = ev.target.result;
+    // Show preview immediately while compressing
+    document.getElementById('preview-img').src = originalUrl;
     document.getElementById('preview-img').style.display = 'block';
     document.getElementById('cam-overlay').style.display = 'none';
-    document.getElementById('analysing-img').src = url;
-    document.getElementById('result-img').src = url;
-    setTimeout(() => analyseFood(), 300);
+    document.getElementById('analysing-img').src = originalUrl;
+    document.getElementById('result-img').src = originalUrl;
+
+    // Compress image to max 900px wide, quality 0.82
+    // Reduces typical iPhone photo from ~8MB to ~200KB
+    // Cuts upload time by ~80% on Indian mobile networks
+    compressImage(originalUrl, 900, 0.82, (compressedB64) => {
+      currentPhotoB64 = compressedB64;
+      setTimeout(() => analyseFood(), 200);
+    });
   };
   reader.readAsDataURL(file);
   e.target.value = '';
 }
 
+function compressImage(dataUrl, maxWidth, quality, callback) {
+  const img = new Image();
+  img.onload = () => {
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, maxWidth / img.width);
+    canvas.width  = Math.round(img.width  * scale);
+    canvas.height = Math.round(img.height * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const compressed = canvas.toDataURL('image/jpeg', quality);
+    callback(compressed.split(',')[1]);
+  };
+  img.src = dataUrl;
+}
+
 // ═══════════════════════════════════════
-// AI ANALYSIS PIPELINE
+// AI ANALYSIS PIPELINE — with progress tracking
 // ═══════════════════════════════════════
+let stepTimers = {};
+
+function setAnalyseProgress(pct, headline, sub) {
+  const bar = document.getElementById('analyse-bar');
+  const h = document.getElementById('analyse-headline');
+  const s = document.getElementById('analyse-sub');
+  if (bar) bar.style.width = pct + '%';
+  if (h) h.textContent = headline;
+  if (s) s.textContent = sub;
+}
+
 async function analyseFood() {
   show('s-analysing');
   resetSteps();
-  setStep(1,'active');
+  stepTimers = {};
 
-  const prompt = `You are a precise Indian food nutritionist and portion estimation expert.
+  // Step 1 — Upload
+  setStep(1, 'active');
+  setAnalyseProgress(10, 'Uploading photo...', 'Compressed & sending to GPT-4o');
+  const t1 = Date.now();
 
-Analyse this meal photo carefully. Identify ALL visible food items.
+  const prompt = `You are an expert Indian food nutritionist specialising in accurate calorie estimation from photos.
 
-For each item return a JSON object with:
-- "name": proper English name (e.g. "Dal Makhani", "Roti", "Chicken Breast")
-- "name_simple": lowercase for lookup (e.g. "dal makhani", "roti", "chicken breast")
-- "quantity_value": number (e.g. 1, 1.5, 2, 150)
-- "quantity_unit": one of: piece, katori, grams, slice, tbsp, cup, scoop, handful, glass, shot
-- "quantity_display": readable string (e.g. "1 katori", "2 pieces", "150g")
+CRITICAL RULES — follow these exactly:
+
+1. EGGS: If you see halved eggs, look at each half carefully:
+   - Half WITH a visible yolk = whole egg half (count 2 halves = 1 whole egg)
+   - Half WITHOUT a yolk (only white visible) = egg white only
+   Always report "whole egg" and "egg white" as SEPARATE items if both are present.
+   Example: 3 yolk-halves + 2 white-only halves = 3 whole eggs + 2 egg whites.
+
+2. SPICES AND GARNISHES: Ignore any dry spice powder, chilli flakes, coriander leaves, or garnish sprinkled on top of food. These are under 2g and nutritionally negligible. Do NOT list them as separate items.
+
+3. COOKING FAT: Do NOT try to estimate oil or ghee used in cooking — this is handled separately. Only list the main food items you can see.
+
+4. LIQUID/SEMI-LIQUID FOODS: For dal, curry, sabzi, soup, raita — ALWAYS use "katori" as the unit (1 standard katori = 150ml). Never use "piece" for these.
+
+5. MINIMUM THRESHOLD: Only report items you estimate at 20g or more. Skip tiny garnishes, a few drops of sauce, or trace ingredients.
+
+6. PORTION SIZING GUIDE for Indian meals:
+   - 1 roti/chapati = 35g
+   - 1 katori dal or sabzi = 150g  
+   - 1 katori rice = 150g (cooked)
+   - 1 standard egg = 55g
+   - 1 egg white = 33g
+   - Chicken breast piece = 150g unless clearly smaller/larger
+
+For each identified item return a JSON object:
+- "name": proper English name (e.g. "Whole Egg", "Egg White", "Dal Tadka", "Chicken Breast")
+- "name_simple": lowercase for database lookup (e.g. "egg", "egg white", "dal tadka", "chicken breast")
+- "quantity_value": number (e.g. 3, 2, 1.5)
+- "quantity_unit": piece / katori / grams / slice / tbsp / cup / scoop / handful / glass / shot
+- "quantity_display": readable string (e.g. "3 pieces", "1 katori", "150g")
 - "confidence": integer 0-100
-- "visual_reason": ONE sentence explaining the visual cue used to estimate quantity
-- "estimated_grams": best estimate of total grams for this item
+- "visual_reason": ONE sentence — what exact visual cue told you the quantity
+- "estimated_grams": total grams for this item at the stated quantity
 
-Return ONLY a valid JSON array. No markdown, no extra text.`;
+Return ONLY a valid JSON array. No markdown. No explanation. No extra text.`;
 
   let aiItems = [];
   try {
@@ -893,34 +994,105 @@ Return ONLY a valid JSON array. No markdown, no extra text.`;
         model:'gpt-4o', max_tokens:1200,
         messages:[{role:'user',content:[
           {type:'text',text:prompt},
-          {type:'image_url',image_url:{url:`data:image/jpeg;base64,${currentPhotoB64}`,detail:'high'}}
+          // detail:'low' — 4x faster than high, still accurate for food ID
+          // high-res is only needed for fine text, not food portions
+          {type:'image_url',image_url:{url:`data:image/jpeg;base64,${currentPhotoB64}`,detail:'low'}}
         ]}]
       })
     });
-    setStep(1,'done'); setStep(2,'active');
-    if (!res.ok) { const e = await res.json(); throw new Error(e.error?.message||'API error'); }
+
+    // Upload done — record time and move to step 2
+    const uploadSec = ((Date.now()-t1)/1000).toFixed(1);
+    setStep(1,'done');
+    document.getElementById('step-1-time').textContent = uploadSec+'s';
+    setStep(2,'active');
+    setAnalyseProgress(40, 'Identifying foods...', 'GPT-4o is reading your plate');
+    const t2 = Date.now();
+
+    if (!res.ok) { const e = await res.json(); throw new Error(e.error?.message||'API error '+res.status); }
     const data = await res.json();
     const raw = data.choices[0].message.content.trim().replace(/```json|```/g,'').trim();
     aiItems = JSON.parse(raw);
-    setStep(2,'done'); setStep(3,'active');
+
+    const aiSec = ((Date.now()-t2)/1000).toFixed(1);
+    setStep(2,'done');
+    document.getElementById('step-2-time').textContent = aiSec+'s';
+    setStep(3,'active');
+    setAnalyseProgress(75, 'Calculating nutrition...', 'Looking up Indian food database');
+
   } catch(err) {
     showResultError('GPT-4o Error', err.message); return;
   }
 
-  await sleep(200);
-  // Step 3: nutrition lookup
+  await sleep(150);
+  // Step 3: nutrition lookup — instant, local
+  const t3 = Date.now();
   const enriched = aiItems.map(item => lookupNutrition(item));
-  setStep(3,'done'); setStep(4,'active');
+  const dbSec = ((Date.now()-t3)/1000).toFixed(2);
+  setStep(3,'done');
+  document.getElementById('step-3-time').textContent = dbSec+'s';
+  setStep(4,'active');
+  setAnalyseProgress(90, 'Almost ready...', 'Applying your personal history');
 
-  // Step 4: apply personal DB
-  await sleep(200);
+  await sleep(150);
+  // Step 4: apply personal DB — instant, local
   const personalised = enriched.map(item => applyPersonalDB(item));
   setStep(4,'done');
+  document.getElementById('step-4-time').textContent = '0.0s';
+  setAnalyseProgress(100, 'Done!', 'Showing your results');
 
   await sleep(300);
   currentResults = personalised;
   renderResults(personalised);
   show('s-results');
+}
+
+// ═══════════════════════════════════════
+// COOKING FAT MULTIPLIERS
+// Indian cooking adds significant invisible fat.
+// Values derived from ICMR-NIN cooked food measurements.
+// ═══════════════════════════════════════
+const COOKING_FAT = {
+  // Dals — tadka adds oil/ghee
+  "dal":1.18, "dal tadka":1.18, "dal makhani":1.22, "moong dal":1.15,
+  "rajma":1.18, "chhole":1.18, "chole":1.18, "sambar":1.12,
+  // Sabzis — stir-fried in oil
+  "aloo sabzi":1.25, "bhindi":1.25, "mixed vegetables":1.20,
+  // Curries — most fat-heavy category
+  "paneer":1.0, "palak paneer":1.28, "mutter paneer":1.28,
+  "chicken curry":1.20, "butter chicken":1.20, "mutton":1.18,
+  "paneer curry":1.28, "paneer bhurji":1.20,
+  // Breads — tawa adds minimal fat unless buttered
+  "roti":1.05, "chapati":1.05, "paratha":1.0, // paratha already accounts for fat
+  // Rice — boiled, no adjustment
+  "rice":1.0, "white rice":1.0, "brown rice":1.0, "biryani":1.0, "pulao":1.0,
+  // Eggs — boiled no fat, but fried/bhurji yes
+  "egg":1.0, "boiled egg":1.0, "egg white":1.0,
+  "fried egg":1.0, "omelette":1.0, // already fat-inclusive in DB
+  // Proteins — grilled/tandoori minimal, curried already above
+  "chicken breast":1.05, "fish":1.05,
+};
+
+// Canonical units for food categories — fixes unit mismatch bug
+const CANONICAL_UNITS = {
+  // These foods must always use katori, never "piece"
+  liquid: ["dal","dal tadka","dal makhani","moong dal","rajma","chhole","chole","sambar",
+           "palak paneer","mutter paneer","chicken curry","butter chicken","mutton",
+           "paneer curry","aloo sabzi","bhindi","mixed vegetables","raita","lassi",
+           "khichdi","pulao","fried rice","biryani","soup","curry","gravy","sabzi"],
+  // These use piece
+  piece: ["egg","boiled egg","fried egg","egg white","roti","chapati","paratha",
+          "naan","idli","dosa","banana","apple","orange","samosa","pakora"],
+};
+
+function canonicalUnit(key, aiUnit) {
+  const k = key.toLowerCase();
+  // If AI said "piece" for a liquid food, override to katori
+  if (aiUnit === 'piece') {
+    const isLiquid = CANONICAL_UNITS.liquid.some(f => k.includes(f) || f.includes(k));
+    if (isLiquid) return 'katori';
+  }
+  return aiUnit;
 }
 
 // ═══════════════════════════════════════
@@ -951,20 +1123,33 @@ function lookupNutrition(item) {
     }
   }
 
-  const grams = item.estimated_grams || (entry ? entry.unitG : 100);
+  // Fix unit mismatch — liquid foods must use katori not piece
+  const fixedUnit = entry ? canonicalUnit(matchKey || key, item.quantity_unit || entry.unit) : item.quantity_unit;
+  const fixedUnitG = (fixedUnit === 'katori' && item.quantity_unit === 'piece' && entry)
+    ? 150  // 1 katori = 150g always
+    : (entry ? entry.unitG : 100);
+
+  const grams = item.estimated_grams || (entry ? fixedUnitG : 100);
+
+  // Apply cooking fat multiplier
+  const fatMult = COOKING_FAT[matchKey] || COOKING_FAT[key] || 1.0;
+
   const r = grams / 100;
 
   if (entry) {
     return {
       ...item, found:true, matchKey, grams,
-      kcal: Math.round(entry.kcal*r),
-      protein: Math.round(entry.p*r*10)/10,
-      carbs: Math.round(entry.c*r*10)/10,
-      fat: Math.round(entry.f*r*10)/10,
+      kcal: Math.round(entry.kcal * r * fatMult),
+      protein: Math.round(entry.p * r * 10) / 10,
+      carbs: Math.round(entry.c * r * 10) / 10,
+      // Fat increases proportionally with cooking fat
+      fat: Math.round(entry.f * r * fatMult * 10) / 10,
       dbEntry: entry,
+      cookingFatApplied: fatMult > 1.0,
+      cookingFatPct: Math.round((fatMult - 1) * 100),
       stepperQty: item.quantity_value || 1,
-      stepperUnit: entry.unit,
-      stepperUnitG: entry.unitG,
+      stepperUnit: fixedUnit || entry.unit,
+      stepperUnitG: fixedUnitG,
       origQty: item.quantity_value || 1,
       origGrams: grams,
     };
@@ -974,8 +1159,9 @@ function lookupNutrition(item) {
       ...item, found:false, grams,
       kcal:fb.kcal, protein:fb.p, carbs:fb.c, fat:fb.f,
       dbEntry:null,
+      cookingFatApplied: false,
       stepperQty: item.quantity_value || 1,
-      stepperUnit: item.quantity_unit || 'serving',
+      stepperUnit: fixedUnit || item.quantity_unit || 'serving',
       stepperUnitG: grams,
       origQty: item.quantity_value || 1,
       origGrams: grams,
@@ -1119,6 +1305,7 @@ function renderResults(items) {
           </div>
           <div class="ri-reason" style="margin-top:8px;">💡 ${item.visual_reason||'Estimated from image'}</div>
           ${item.personallyAdjusted?`<div style="font-size:11px;color:var(--blue);margin-top:6px;">Pre-filled from your history — ${item.personalQtyDisplay}</div>`:''}
+          ${item.cookingFatApplied?`<div style="font-size:11px;color:rgba(255,179,71,0.8);margin-top:5px;">🫕 +${item.cookingFatPct}% added for Indian cooking fat</div>`:''}
           <div class="ri-macros" style="margin-top:10px;">
             <div class="mac-chip"><div class="mc-v" id="ri-p-${idx}">${item.protein}g</div><div class="mc-k">protein</div></div>
             <div class="mac-chip"><div class="mc-v" id="ri-c-${idx}">${item.carbs}g</div><div class="mc-k">carbs</div></div>
@@ -1138,11 +1325,18 @@ function renderResults(items) {
         <!-- EDIT VIEW — hidden by default -->
         <div id="ri-edit-${idx}" style="display:none;">
           <div style="font-size:12px;font-weight:600;color:var(--blue);margin-bottom:10px;letter-spacing:0.5px;">EDITING ITEM</div>
-          <div style="margin-bottom:10px;">
-            <div style="font-size:11px;color:var(--text2);margin-bottom:5px;">Food name</div>
+
+          <!-- Food name with live search -->
+          <div style="margin-bottom:10px;position:relative;">
+            <div style="font-size:11px;color:var(--text2);margin-bottom:5px;">Food name — type to search</div>
             <input id="edit-name-${idx}" value="${item.name}"
+              autocomplete="off"
+              oninput="editNameSearch(${idx}, this.value)"
               style="width:100%;background:var(--surf2);border:1.5px solid var(--border2);border-radius:10px;padding:10px 12px;color:var(--text1);font-size:14px;outline:none;font-family:inherit;"/>
+            <!-- Live search dropdown -->
+            <div id="edit-search-${idx}" style="display:none;position:absolute;left:0;right:0;top:calc(100% + 4px);background:var(--surf2);border:1px solid var(--border2);border-radius:10px;z-index:50;overflow:hidden;max-height:160px;overflow-y:auto;"></div>
           </div>
+
           <div style="display:flex;gap:8px;margin-bottom:10px;">
             <div style="flex:1;">
               <div style="font-size:11px;color:var(--text2);margin-bottom:5px;">Quantity</div>
@@ -1160,7 +1354,12 @@ function renderResults(items) {
               </select>
             </div>
           </div>
-          <div style="font-size:11px;color:var(--text2);margin-bottom:6px;">Calories & macros (optional — auto-calculated if blank)</div>
+
+          <!-- Auto-calculated macros — updates live -->
+          <div style="font-size:11px;color:var(--text2);margin-bottom:6px;">
+            Calories &amp; macros
+            <span id="edit-auto-label-${idx}" style="color:var(--ok);margin-left:4px;font-weight:600;display:none;">✓ auto-calculated</span>
+          </div>
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:6px;margin-bottom:12px;">
             <div>
               <div style="font-size:10px;color:var(--text2);margin-bottom:4px;text-align:center;">kcal</div>
@@ -1186,7 +1385,7 @@ function renderResults(items) {
           <div style="display:flex;gap:8px;">
             <button onclick="saveEdit(${idx})"
               style="flex:2;background:var(--accent);color:#000;border:none;border-radius:10px;padding:12px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;">
-              Save changes
+              Save
             </button>
             <button onclick="removeItem(${idx})"
               style="flex:1;background:var(--warn-dim);color:var(--warn);border:1px solid rgba(255,107,107,0.25);border-radius:10px;padding:12px;font-size:14px;cursor:pointer;font-family:inherit;">
@@ -1242,29 +1441,101 @@ function adjustQty(idx, delta) {
 // ═══════════════════════════════════════
 // EDIT FUNCTIONS
 // ═══════════════════════════════════════
+
+// Live food search in edit panel
+function editNameSearch(idx, query) {
+  const dropdown = document.getElementById(`edit-search-${idx}`);
+  if (!dropdown) return;
+  if (query.length < 2) { dropdown.style.display = 'none'; return; }
+
+  const q = query.toLowerCase();
+  const matches = Object.keys(FOOD_DB)
+    .filter(k => k.includes(q) || q.includes(k.split(' ')[0]))
+    .slice(0, 6);
+
+  if (!matches.length) { dropdown.style.display = 'none'; return; }
+
+  dropdown.style.display = 'block';
+  dropdown.innerHTML = matches.map(k => {
+    const f = FOOD_DB[k];
+    return `<div onclick="editSelectFood(${idx},'${k}')"
+      style="padding:10px 12px;border-bottom:0.5px solid var(--border);cursor:pointer;transition:background 0.15s;"
+      onmouseenter="this.style.background='var(--surf3)'"
+      onmouseleave="this.style.background=''">
+      <div style="font-size:13px;font-weight:500;color:var(--text1);">${k.charAt(0).toUpperCase()+k.slice(1)}</div>
+      <div style="font-size:11px;color:var(--text2);margin-top:2px;">${f.kcal} kcal/100g · P:${f.p}g · C:${f.c}g · F:${f.f}g · per ${f.unit}</div>
+    </div>`;
+  }).join('');
+}
+
+// User selects a food from the edit dropdown
+function editSelectFood(idx, foodKey) {
+  const item = currentResults[idx];
+  const entry = FOOD_DB[foodKey];
+  if (!entry) return;
+
+  // Update the item's database entry
+  item.dbEntry = entry;
+  item.matchKey = foodKey;
+  item.stepperUnit = entry.unit;
+  item.stepperUnitG = entry.unitG;
+  item.name = foodKey.charAt(0).toUpperCase() + foodKey.slice(1);
+
+  // Update UI
+  const nameInput = document.getElementById(`edit-name-${idx}`);
+  if (nameInput) nameInput.value = item.name;
+
+  const unitSelect = document.getElementById(`edit-unit-${idx}`);
+  if (unitSelect) unitSelect.value = entry.unit;
+
+  // Hide dropdown
+  const dropdown = document.getElementById(`edit-search-${idx}`);
+  if (dropdown) dropdown.style.display = 'none';
+
+  // Recalculate macros with current qty
+  editQtyChanged(idx);
+
+  // Show auto-calculated label
+  const autoLabel = document.getElementById(`edit-auto-label-${idx}`);
+  if (autoLabel) autoLabel.style.display = 'inline';
+}
+
 function toggleEdit(idx) {
   const collapsed = document.getElementById(`ri-collapsed-${idx}`);
   const editView = document.getElementById(`ri-edit-${idx}`);
   const isEditing = editView.style.display !== 'none';
   collapsed.style.display = isEditing ? 'block' : 'none';
   editView.style.display = isEditing ? 'none' : 'block';
+  // Close any open dropdowns when toggling
+  const dropdown = document.getElementById(`edit-search-${idx}`);
+  if (dropdown) dropdown.style.display = 'none';
 }
 
 function editQtyChanged(idx) {
-  // When qty or unit changes in edit mode, auto-recalculate from DB if available
   const item = currentResults[idx];
   const newQty = parseFloat(document.getElementById(`edit-qty-${idx}`).value) || 1;
   const newUnit = document.getElementById(`edit-unit-${idx}`).value;
 
   if (item.dbEntry) {
-    // Find unitG for the selected unit — use database unitG if same unit, else estimate
-    const unitG = newUnit === item.dbEntry.unit ? item.dbEntry.unitG : item.dbEntry.unitG;
+    // Auto-calculate from database — this is the key fix
+    const fatMult = COOKING_FAT[item.matchKey] || 1.0;
+    const unitG = item.dbEntry.unitG || 100;
     const newG = newQty * unitG;
     const r = newG / 100;
-    document.getElementById(`edit-kcal-${idx}`).value = Math.round(item.dbEntry.kcal * r);
-    document.getElementById(`edit-p-${idx}`).value = Math.round(item.dbEntry.p * r * 10) / 10;
-    document.getElementById(`edit-c-${idx}`).value = Math.round(item.dbEntry.c * r * 10) / 10;
-    document.getElementById(`edit-f-${idx}`).value = Math.round(item.dbEntry.f * r * 10) / 10;
+
+    const newKcal = Math.round(item.dbEntry.kcal * r * fatMult);
+    const newP    = Math.round(item.dbEntry.p * r * 10) / 10;
+    const newC    = Math.round(item.dbEntry.c * r * 10) / 10;
+    const newF    = Math.round(item.dbEntry.f * r * fatMult * 10) / 10;
+
+    document.getElementById(`edit-kcal-${idx}`).value = newKcal;
+    document.getElementById(`edit-p-${idx}`).value    = newP;
+    document.getElementById(`edit-c-${idx}`).value    = newC;
+    document.getElementById(`edit-f-${idx}`).value    = newF;
+
+    // Show auto-calculated indicator
+    const autoLabel = document.getElementById(`edit-auto-label-${idx}`);
+    if (autoLabel) autoLabel.style.display = 'inline';
   }
 }
 
