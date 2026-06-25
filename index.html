@@ -645,10 +645,14 @@ html,body{height:100%;background:var(--bg);color:var(--text1);
     <div class="card-label">Personal database</div>
     <div class="card" style="margin-bottom:16px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <span style="font-size:14px;color:var(--text1);">Foods learned</span>
+        <span style="font-size:14px;color:var(--text1);">Portion corrections learned</span>
         <span style="font-size:14px;font-weight:700;color:var(--accent);" id="s-pdb-count">0</span>
       </div>
-      <div style="font-size:12px;color:var(--text3);">Every correction you make teaches the app your portion sizes.</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-size:14px;color:var(--text1);">My saved foods</span>
+        <span style="font-size:14px;font-weight:700;color:var(--blue);" id="s-custom-count">0</span>
+      </div>
+      <div style="font-size:12px;color:var(--text3);">Every correction teaches your portions. New foods you save appear in search.</div>
     </div>
 
     <div class="card-label">Data</div>
@@ -760,15 +764,60 @@ function loadState() {
   return {
     key: localStorage.getItem('niq_key') || '',
     goalKcal: parseInt(localStorage.getItem('niq_goal') || '2600'),
-    // All logs: { [dateKey]: [ {time, source, items:[{name,kcal,p,c,f,qty,origQty,edited}], totalKcal,totalP,totalC,totalF} ] }
     allLogs: JSON.parse(localStorage.getItem('niq_all_logs') || '{}'),
-    // Personal DB: { [foodKey]: { typicalQty, typicalUnit, typicalG, corrections:[] } }
     personalDB: JSON.parse(localStorage.getItem('niq_personal_db') || '{}'),
+    // Custom foods — user-saved foods with full nutrition data
+    // Format: { [foodKey]: { name, kcal, p, c, f, unit, unitG, addedAt } }
+    customFoods: JSON.parse(localStorage.getItem('niq_custom_foods') || '{}'),
   };
 }
 
 function saveAllLogs(logs) { localStorage.setItem('niq_all_logs', JSON.stringify(logs)); }
 function savePersonalDB(db) { localStorage.setItem('niq_personal_db', JSON.stringify(db)); }
+function saveCustomFoods(cf) { localStorage.setItem('niq_custom_foods', JSON.stringify(cf)); }
+
+// Save a new food to the custom foods database
+function saveToCustomFoods(name, kcalPer100, pPer100, cPer100, fPer100, unit, unitG) {
+  ST = loadState();
+  const key = name.toLowerCase().trim();
+  ST.customFoods[key] = {
+    name: name.trim(),
+    kcal: parseFloat(kcalPer100) || 0,
+    p: parseFloat(pPer100) || 0,
+    c: parseFloat(cPer100) || 0,
+    f: parseFloat(fPer100) || 0,
+    unit: unit || 'serving',
+    unitG: parseFloat(unitG) || 100,
+    addedAt: Date.now(),
+    source: 'user',
+  };
+  saveCustomFoods(ST.customFoods);
+  return key;
+}
+
+// Combined search across FOOD_DB + custom foods
+function searchAllFoods(query) {
+  const q = query.toLowerCase().trim();
+  ST = loadState();
+  const results = [];
+
+  // Search built-in DB
+  for (const k of Object.keys(FOOD_DB)) {
+    if (k.includes(q) || q.split(' ').some(w => w.length > 2 && k.includes(w))) {
+      results.push({ key: k, ...FOOD_DB[k], source: 'db' });
+    }
+  }
+
+  // Search custom foods — shown first if they match
+  for (const k of Object.keys(ST.customFoods)) {
+    const cf = ST.customFoods[k];
+    if (k.includes(q) || cf.name.toLowerCase().includes(q)) {
+      results.unshift({ key: k, ...cf, source: 'custom' });
+    }
+  }
+
+  return results.slice(0, 7);
+}
 function saveGoal() {
   const v = parseInt(document.getElementById('s-cal-goal').value) || 2600;
   localStorage.setItem('niq_goal', v);
@@ -859,6 +908,7 @@ function openSettings() {
   document.getElementById('s-key-preview').textContent = ST.key ? 'sk-...'+ST.key.slice(-4) : '-';
   document.getElementById('s-cal-goal').value = ST.goalKcal;
   document.getElementById('s-pdb-count').textContent = Object.keys(ST.personalDB).length;
+  document.getElementById('s-custom-count').textContent = Object.keys(ST.customFoods).length;
   show('s-settings');
 }
 
@@ -1448,38 +1498,40 @@ function editNameSearch(idx, query) {
   if (!dropdown) return;
   if (query.length < 2) { dropdown.style.display = 'none'; return; }
 
-  const q = query.toLowerCase();
-  const matches = Object.keys(FOOD_DB)
-    .filter(k => k.includes(q) || q.includes(k.split(' ')[0]))
-    .slice(0, 6);
-
-  if (!matches.length) { dropdown.style.display = 'none'; return; }
+  const results = searchAllFoods(query);
+  if (!results.length) { dropdown.style.display = 'none'; return; }
 
   dropdown.style.display = 'block';
-  dropdown.innerHTML = matches.map(k => {
-    const f = FOOD_DB[k];
-    return `<div onclick="editSelectFood(${idx},'${k}')"
-      style="padding:10px 12px;border-bottom:0.5px solid var(--border);cursor:pointer;transition:background 0.15s;"
+  dropdown.innerHTML = results.map(f => {
+    const badge = f.source === 'custom'
+      ? `<span style="font-size:10px;background:rgba(82,163,255,0.15);color:var(--blue);padding:1px 5px;border-radius:4px;margin-left:4px;">My food</span>`
+      : '';
+    const displayName = f.name || (f.key.charAt(0).toUpperCase()+f.key.slice(1));
+    return `<div onclick="editSelectFood(${idx},'${f.key}','${f.source}')"
+      style="padding:10px 12px;border-bottom:0.5px solid var(--border);cursor:pointer;"
       onmouseenter="this.style.background='var(--surf3)'"
       onmouseleave="this.style.background=''">
-      <div style="font-size:13px;font-weight:500;color:var(--text1);">${k.charAt(0).toUpperCase()+k.slice(1)}</div>
-      <div style="font-size:11px;color:var(--text2);margin-top:2px;">${f.kcal} kcal/100g · P:${f.p}g · C:${f.c}g · F:${f.f}g · per ${f.unit}</div>
+      <div style="font-size:13px;font-weight:500;color:var(--text1);">${displayName}${badge}</div>
+      <div style="font-size:11px;color:var(--text2);margin-top:2px;">${f.kcal} kcal/100g · P:${f.p}g · C:${f.c}g · F:${f.f}g</div>
     </div>`;
   }).join('');
 }
 
 // User selects a food from the edit dropdown
-function editSelectFood(idx, foodKey) {
+function editSelectFood(idx, foodKey, source) {
   const item = currentResults[idx];
-  const entry = FOOD_DB[foodKey];
+  // Pull from correct source
+  const entry = source === 'custom'
+    ? loadState().customFoods[foodKey]
+    : FOOD_DB[foodKey];
   if (!entry) return;
 
   // Update the item's database entry
   item.dbEntry = entry;
   item.matchKey = foodKey;
   item.stepperUnit = entry.unit;
-  item.stepperUnitG = entry.unitG;
-  item.name = foodKey.charAt(0).toUpperCase() + foodKey.slice(1);
+  item.stepperUnitG = entry.unitG || 100;
+  item.name = entry.name || (foodKey.charAt(0).toUpperCase() + foodKey.slice(1));
 
   // Update UI
   const nameInput = document.getElementById(`edit-name-${idx}`);
@@ -1700,35 +1752,41 @@ function clearManualForm() {
 function searchFood(q) {
   const el = document.getElementById('search-results');
   if (q.length < 2) { el.className='search-results'; return; }
-  const matches = Object.keys(FOOD_DB).filter(k => k.includes(q.toLowerCase())).slice(0,6);
-  if (!matches.length) { el.className='search-results'; return; }
+
+  const results = searchAllFoods(q);
+  if (!results.length) { el.className='search-results'; return; }
+
   el.className = 'search-results show';
-  el.innerHTML = matches.map(k => {
-    const f = FOOD_DB[k];
-    return `<div class="search-item" onclick="fillManual('${k}')">
-      <div class="si-name">${k.charAt(0).toUpperCase()+k.slice(1)}</div>
-      <div class="si-detail">${f.kcal} kcal / 100g · P:${f.p}g C:${f.c}g F:${f.f}g</div>
+  el.innerHTML = results.map(f => {
+    const badge = f.source === 'custom'
+      ? `<span style="font-size:10px;background:rgba(82,163,255,0.15);color:var(--blue);padding:1px 6px;border-radius:4px;margin-left:4px;">My food</span>`
+      : '';
+    return `<div class="search-item" onclick="fillManual('${f.key}','${f.source}')">
+      <div class="si-name">${f.name || (f.key.charAt(0).toUpperCase()+f.key.slice(1))}${badge}</div>
+      <div class="si-detail">${f.kcal} kcal/100g · P:${f.p}g C:${f.c}g F:${f.f}g</div>
     </div>`;
   }).join('');
 }
 
-function fillManual(key) {
-  const f = FOOD_DB[key];
+function fillManual(key, source) {
+  // Pull from correct source
+  const f = source === 'custom' ? (loadState().customFoods[key] || FOOD_DB[key]) : FOOD_DB[key];
+  if (!f) return;
   const pdb = ST.personalDB[key];
   const typicalQty = pdb && pdb.corrections.length >= 2
     ? Math.round((pdb.corrections.slice(-5).reduce((a,c)=>a+c.qty,0)/Math.min(pdb.corrections.length,5))*2)/2
     : 1;
-  const grams = typicalQty * f.unitG;
-  const r = grams/100;
+  const grams = typicalQty * (f.unitG || 100);
+  const r = grams / 100;
 
-  document.getElementById('manual-name').value = key.charAt(0).toUpperCase()+key.slice(1);
-  document.getElementById('manual-kcal').value = Math.round(f.kcal*r);
+  document.getElementById('manual-name').value = f.name || (key.charAt(0).toUpperCase()+key.slice(1));
+  document.getElementById('manual-kcal').value = Math.round(f.kcal * r);
   document.getElementById('manual-qty').value = `${typicalQty} ${f.unit}`;
-  document.getElementById('manual-prot').value = Math.round(f.p*r*10)/10;
-  document.getElementById('manual-carbs').value = Math.round(f.c*r*10)/10;
-  document.getElementById('manual-fat').value = Math.round(f.f*r*10)/10;
-  document.getElementById('search-results').className='search-results';
-  document.getElementById('search-input').value='';
+  document.getElementById('manual-prot').value = Math.round(f.p * r * 10) / 10;
+  document.getElementById('manual-carbs').value = Math.round(f.c * r * 10) / 10;
+  document.getElementById('manual-fat').value = Math.round(f.f * r * 10) / 10;
+  document.getElementById('search-results').className = 'search-results';
+  document.getElementById('search-input').value = '';
   checkManual();
 }
 
@@ -1738,31 +1796,121 @@ function checkManual() {
 }
 
 function logManual() {
-  const name = document.getElementById('manual-name').value || 'Food';
-  const kcal = parseFloat(document.getElementById('manual-kcal').value)||0;
-  const qty  = document.getElementById('manual-qty').value || '1 serving';
-  const prot = parseFloat(document.getElementById('manual-prot').value)||0;
-  const carbs= parseFloat(document.getElementById('manual-carbs').value)||0;
-  const fat  = parseFloat(document.getElementById('manual-fat').value)||0;
+  const name  = document.getElementById('manual-name').value.trim() || 'Food';
+  const kcal  = parseFloat(document.getElementById('manual-kcal').value) || 0;
+  const qty   = document.getElementById('manual-qty').value.trim() || '1 serving';
+  const prot  = parseFloat(document.getElementById('manual-prot').value) || 0;
+  const carbs = parseFloat(document.getElementById('manual-carbs').value) || 0;
+  const fat   = parseFloat(document.getElementById('manual-fat').value) || 0;
   if (!kcal) return;
 
+  const key = name.toLowerCase().trim();
+  const isInBuiltinDB = !!FOOD_DB[key];
+  const isInCustomDB  = !!(loadState().customFoods[key]);
+  const isNewFood = !isInBuiltinDB && !isInCustomDB;
+
+  // If this is a food we've never seen before — offer to save it
+  if (isNewFood && name !== 'Food') {
+    showSaveFoodPrompt(name, kcal, prot, carbs, fat, qty, () => {
+      commitManualLog(name, kcal, qty, prot, carbs, fat);
+    });
+    return;
+  }
+
+  commitManualLog(name, kcal, qty, prot, carbs, fat);
+}
+
+function showSaveFoodPrompt(name, kcal, prot, carbs, fat, qty, onDone) {
+  // Parse quantity string to extract unit and guess unitG
+  const qtyParts = qty.trim().split(' ');
+  const qtyNum = parseFloat(qtyParts[0]) || 1;
+  const unit   = qtyParts.slice(1).join(' ') || 'serving';
+  // Back-calculate per-100g values from what user entered
+  // We don't know exact grams, so we treat entered values as per-serving
+  // and store kcal/100g as kcal/serving for simplicity (unitG=100)
+  const kcalPer100 = Math.round(kcal / qtyNum);
+  const pPer100    = Math.round(prot / qtyNum * 10) / 10;
+  const cPer100    = Math.round(carbs / qtyNum * 10) / 10;
+  const fPer100    = Math.round(fat / qtyNum * 10) / 10;
+
+  // Build inline prompt inside a toast-style overlay
+  const overlay = document.createElement('div');
+  overlay.id = 'save-food-overlay';
+  overlay.style.cssText = `
+    position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:200;
+    display:flex;align-items:flex-end;justify-content:center;
+  `;
+  overlay.innerHTML = `
+    <div style="background:var(--surf);border-radius:24px 24px 0 0;padding:24px;width:100%;max-width:400px;border-top:1px solid var(--border2);">
+      <div style="width:36px;height:4px;background:var(--surf3);border-radius:2px;margin:0 auto 20px;"></div>
+      <div style="font-size:18px;font-weight:700;color:var(--text1);margin-bottom:6px;">Save "${name}"?</div>
+      <div style="font-size:13px;color:var(--text2);margin-bottom:20px;line-height:1.6;">
+        Save this food to your personal database so you can find it instantly next time — no typing needed.
+      </div>
+      <div style="background:var(--surf2);border-radius:12px;padding:12px 14px;margin-bottom:20px;">
+        <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
+          <span style="font-size:13px;color:var(--text2);">Per serving (${qty})</span>
+        </div>
+        <div style="display:flex;gap:12px;">
+          <div style="text-align:center;flex:1;"><div style="font-size:16px;font-weight:700;color:var(--accent);">${kcal}</div><div style="font-size:10px;color:var(--text2);">kcal</div></div>
+          <div style="text-align:center;flex:1;"><div style="font-size:16px;font-weight:700;color:#4DFFA0;">${prot}g</div><div style="font-size:10px;color:var(--text2);">protein</div></div>
+          <div style="text-align:center;flex:1;"><div style="font-size:16px;font-weight:700;color:var(--accent);">${carbs}g</div><div style="font-size:10px;color:var(--text2);">carbs</div></div>
+          <div style="text-align:center;flex:1;"><div style="font-size:16px;font-weight:700;color:#FFB347;">${fat}g</div><div style="font-size:10px;color:var(--text2);">fat</div></div>
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;">
+        <button onclick="dismissSavePrompt(false)" style="flex:1;background:var(--surf2);color:var(--text2);border:1px solid var(--border2);border-radius:12px;padding:14px;font-size:15px;cursor:pointer;font-family:inherit;">
+          Skip
+        </button>
+        <button onclick="dismissSavePrompt(true,'${name.replace(/'/g,"\\'")}',${kcalPer100},${pPer100},${cPer100},${fPer100},'${unit}',100)" style="flex:2;background:var(--accent);color:#000;border:none;border-radius:12px;padding:14px;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit;">
+          Save to my foods
+        </button>
+      </div>
+    </div>`;
+
+  document.body.appendChild(overlay);
+
+  // Store callback for after user decides
+  window._saveFoodCallback = onDone;
+}
+
+function dismissSavePrompt(save, name, kcal, p, c, f, unit, unitG) {
+  const overlay = document.getElementById('save-food-overlay');
+  if (overlay) overlay.remove();
+
+  if (save && name) {
+    const key = saveToCustomFoods(name, kcal, p, c, f, unit, unitG);
+    showToast(`"${name}" saved to My Foods`);
+    // Update settings count
+    const countEl = document.getElementById('s-pdb-count');
+    if (countEl) countEl.textContent = Object.keys(loadState().customFoods).length;
+  }
+
+  if (window._saveFoodCallback) {
+    window._saveFoodCallback();
+    window._saveFoodCallback = null;
+  }
+}
+
+function commitManualLog(name, kcal, qty, prot, carbs, fat) {
   const entry = {
     id: Date.now(),
     time: new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}),
     source: 'manual',
     totalKcal: Math.round(kcal),
     totalP: prot, totalC: carbs, totalF: fat,
-    items:[{name,kcal:Math.round(kcal),protein:prot,carbs,fat,qty:1,unit:qty,grams:0,edited:false,confidence:100}]
+    items:[{name, kcal:Math.round(kcal), protein:prot, carbs, fat,
+            qty:1, unit:qty, grams:0, edited:false, confidence:100}]
   };
 
   if (!ST.allLogs[TODAY_KEY]) ST.allLogs[TODAY_KEY] = [];
   ST.allLogs[TODAY_KEY].push(entry);
   saveAllLogs(ST.allLogs);
 
-  // Update personal DB for manual entries too
+  // Update personal DB
   const key = name.toLowerCase().trim();
-  if (!ST.personalDB[key]) ST.personalDB[key]={corrections:[]};
-  ST.personalDB[key].corrections.push({qty:1,grams:0,unit:qty,edited:false,ts:Date.now()});
+  if (!ST.personalDB[key]) ST.personalDB[key] = {corrections:[]};
+  ST.personalDB[key].corrections.push({qty:1, grams:0, unit:qty, edited:false, ts:Date.now()});
   savePersonalDB(ST.personalDB);
 
   document.getElementById('logged-sub').textContent = `${name} added manually`;
