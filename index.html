@@ -1030,7 +1030,50 @@ function renderResults(items) {
   let tk=0,tp=0,tc=0,tf=0;
   items.forEach(i=>{tk+=i.kcal;tp+=i.protein;tc+=i.carbs;tf+=i.fat;});
 
-  let html = `
+  // ── STEP 1: Surface unrecognised items UPFRONT ──
+  // Anything not in DB or confidence < 50 gets flagged at top for manual input
+  const unrecognised = items.filter(i => !i.found || (i.confidence||70) < 50);
+  const recognised = items.filter(i => i.found && (i.confidence||70) >= 50);
+
+  let html = '';
+
+  // Unrecognised banner — shown before results if anything needs attention
+  if (unrecognised.length > 0) {
+    html += `<div style="background:rgba(255,107,107,0.08);border:1px solid rgba(255,107,107,0.25);border-radius:14px;padding:14px;margin-bottom:12px;">
+      <div style="font-size:13px;font-weight:600;color:var(--warn);margin-bottom:8px;">⚠ ${unrecognised.length} item${unrecognised.length>1?'s':''} need your input</div>
+      <div style="font-size:12px;color:var(--text2);margin-bottom:10px;line-height:1.5;">We couldn't identify these accurately. Please fill in the details so your log is correct.</div>
+      ${unrecognised.map((item,i) => {
+        const idx = items.indexOf(item);
+        return `<div style="background:var(--surf2);border-radius:10px;padding:12px;margin-bottom:8px;">
+          <div style="font-size:13px;font-weight:600;color:var(--text1);margin-bottom:8px;">${item.name} <span style="font-size:11px;color:var(--warn);font-weight:400;">${!item.found?'not in database':'low confidence'}</span></div>
+          <div style="display:flex;gap:8px;margin-bottom:8px;">
+            <input id="uf-name-${idx}" value="${item.name}" placeholder="Food name"
+              style="flex:2;background:var(--surf3);border:1px solid var(--border2);border-radius:8px;padding:8px 10px;color:var(--text1);font-size:13px;outline:none;font-family:inherit;"/>
+            <input id="uf-kcal-${idx}" type="number" value="${item.kcal}" placeholder="kcal"
+              style="flex:1;background:var(--surf3);border:1px solid var(--border2);border-radius:8px;padding:8px 10px;color:var(--text1);font-size:13px;outline:none;font-family:inherit;"
+              oninput="updateUnrecognised(${idx})"/>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <input id="uf-p-${idx}" type="number" value="${item.protein}" placeholder="P"
+              style="flex:1;background:var(--surf3);border:1px solid rgba(77,255,160,0.2);border-radius:8px;padding:7px 8px;color:#4DFFA0;font-size:12px;outline:none;font-family:inherit;text-align:center;"
+              oninput="updateUnrecognised(${idx})"/>
+            <input id="uf-c-${idx}" type="number" value="${item.carbs}" placeholder="C"
+              style="flex:1;background:var(--surf3);border:1px solid rgba(200,240,77,0.2);border-radius:8px;padding:7px 8px;color:var(--accent);font-size:12px;outline:none;font-family:inherit;text-align:center;"
+              oninput="updateUnrecognised(${idx})"/>
+            <input id="uf-f-${idx}" type="number" value="${item.fat}" placeholder="F"
+              style="flex:1;background:var(--surf3);border:1px solid rgba(255,179,71,0.2);border-radius:8px;padding:7px 8px;color:#FFB347;font-size:12px;outline:none;font-family:inherit;text-align:center;"
+              oninput="updateUnrecognised(${idx})"/>
+            <div style="flex:0.6;text-align:center;padding:7px 4px;">
+              <div style="font-size:10px;color:var(--text3);">P / C / F (g)</div>
+            </div>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`;
+  }
+
+  // ── STEP 2: Total summary ──
+  html += `
     <div class="results-total">
       <div class="rt-main">
         <div class="rt-val" id="rt-kcal">${Math.round(tk)} kcal</div>
@@ -1043,43 +1086,115 @@ function renderResults(items) {
       </div>
     </div>`;
 
-  const missing = items.filter(i=>!i.found);
-  if (missing.length) html += `<div class="not-found-note">⚠ ${missing.map(i=>i.name).join(', ')} not in database — using AI estimate.</div>`;
-
-  items.forEach((item,idx) => {
+  // ── STEP 3: Each item card ──
+  items.forEach((item, idx) => {
     const conf = item.confidence || 70;
     const bc = conf>=80?'badge-ok':conf>=60?'badge-med':'badge-warn';
-    const bl = conf>=80?'High '+conf+'%':conf>=60?'Medium '+conf+'%':'Low '+conf+'%';
+    const bl = conf>=80?'✓ '+conf+'%':conf>=60?'~ '+conf+'%':'! '+conf+'%';
     const pClass = item.personallyAdjusted ? ' personal-match' : '';
-    const lcClass = conf<60 ? ' low-conf' : '';
+    const isUnrecognised = !item.found || conf < 50;
 
+    // Editing state — shown/hidden via toggle
     html += `
-      <div class="result-item${pClass}${lcClass}" id="ri-${idx}">
-        <div class="ri-header">
-          <div class="ri-name">${item.name}</div>
-          <div class="ri-kcal" id="ri-kcal-${idx}">${item.kcal}</div>
-        </div>
-        <div class="ri-badges">
-          <span class="badge ${bc}">${bl}</span>
-          ${item.personallyAdjusted ? '<span class="badge badge-blue">📱 Your portion</span>' : ''}
-          ${!item.found ? '<span class="badge badge-warn">Est.</span>' : ''}
-        </div>
-        <div class="ri-reason">💡 ${item.visual_reason || 'Estimated from image'}</div>
-        ${item.personallyAdjusted ? `<div style="font-size:11px;color:var(--blue);margin-bottom:8px;">Pre-filled from your history — ${item.personalQtyDisplay} on average</div>` : ''}
-        <div class="ri-macros">
-          <div class="mac-chip"><div class="mc-v" id="ri-p-${idx}">${item.protein}g</div><div class="mc-k">protein</div></div>
-          <div class="mac-chip"><div class="mc-v" id="ri-c-${idx}">${item.carbs}g</div><div class="mc-k">carbs</div></div>
-          <div class="mac-chip"><div class="mc-v" id="ri-f-${idx}">${item.fat}g</div><div class="mc-k">fat</div></div>
-          <div class="mac-chip"><div class="mc-v" id="ri-g-${idx}">${Math.round(item.grams)}g</div><div class="mc-k">weight</div></div>
-        </div>
-        <div class="ri-stepper">
-          <span class="qty-label">Quantity</span>
-          <div class="stepper">
-            <button class="step-btn" onclick="adjustQty(${idx},-0.5)">−</button>
-            <div class="step-val" id="ri-qty-${idx}">${item.stepperQty} ${item.stepperUnit}</div>
-            <button class="step-btn" onclick="adjustQty(${idx},+0.5)">+</button>
+      <div class="result-item${pClass}${isUnrecognised?' low-conf':''}" id="ri-${idx}">
+
+        <!-- COLLAPSED VIEW -->
+        <div id="ri-collapsed-${idx}">
+          <div class="ri-header">
+            <div>
+              <div class="ri-name" id="ri-name-${idx}">${item.name}</div>
+              <div class="ri-badges" style="margin-top:5px;">
+                <span class="badge ${bc}">${bl}</span>
+                ${item.personallyAdjusted?'<span class="badge badge-blue">📱 Your portion</span>':''}
+                ${isUnrecognised?'<span class="badge badge-warn">Needs review</span>':''}
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
+              <div class="ri-kcal" id="ri-kcal-${idx}">${item.kcal}</div>
+              <button onclick="toggleEdit(${idx})"
+                style="font-size:11px;font-weight:600;color:var(--blue);background:var(--blue-dim);border:none;border-radius:6px;padding:4px 10px;cursor:pointer;">
+                ✏ Edit
+              </button>
+            </div>
+          </div>
+          <div class="ri-reason" style="margin-top:8px;">💡 ${item.visual_reason||'Estimated from image'}</div>
+          ${item.personallyAdjusted?`<div style="font-size:11px;color:var(--blue);margin-top:6px;">Pre-filled from your history — ${item.personalQtyDisplay}</div>`:''}
+          <div class="ri-macros" style="margin-top:10px;">
+            <div class="mac-chip"><div class="mc-v" id="ri-p-${idx}">${item.protein}g</div><div class="mc-k">protein</div></div>
+            <div class="mac-chip"><div class="mc-v" id="ri-c-${idx}">${item.carbs}g</div><div class="mc-k">carbs</div></div>
+            <div class="mac-chip"><div class="mc-v" id="ri-f-${idx}">${item.fat}g</div><div class="mc-k">fat</div></div>
+            <div class="mac-chip"><div class="mc-v" id="ri-g-${idx}">${Math.round(item.grams)}g</div><div class="mc-k">weight</div></div>
+          </div>
+          <div class="ri-stepper" style="margin-top:10px;">
+            <span class="qty-label">Quantity</span>
+            <div class="stepper">
+              <button class="step-btn" onclick="adjustQty(${idx},-0.5)">−</button>
+              <div class="step-val" id="ri-qty-${idx}">${item.stepperQty} ${item.stepperUnit}</div>
+              <button class="step-btn" onclick="adjustQty(${idx},+0.5)">+</button>
+            </div>
           </div>
         </div>
+
+        <!-- EDIT VIEW — hidden by default -->
+        <div id="ri-edit-${idx}" style="display:none;">
+          <div style="font-size:12px;font-weight:600;color:var(--blue);margin-bottom:10px;letter-spacing:0.5px;">EDITING ITEM</div>
+          <div style="margin-bottom:10px;">
+            <div style="font-size:11px;color:var(--text2);margin-bottom:5px;">Food name</div>
+            <input id="edit-name-${idx}" value="${item.name}"
+              style="width:100%;background:var(--surf2);border:1.5px solid var(--border2);border-radius:10px;padding:10px 12px;color:var(--text1);font-size:14px;outline:none;font-family:inherit;"/>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:10px;">
+            <div style="flex:1;">
+              <div style="font-size:11px;color:var(--text2);margin-bottom:5px;">Quantity</div>
+              <input id="edit-qty-${idx}" type="number" value="${item.stepperQty}" step="0.5" min="0.5"
+                style="width:100%;background:var(--surf2);border:1.5px solid var(--border2);border-radius:10px;padding:10px 12px;color:var(--text1);font-size:14px;outline:none;font-family:inherit;"
+                oninput="editQtyChanged(${idx})"/>
+            </div>
+            <div style="flex:1;">
+              <div style="font-size:11px;color:var(--text2);margin-bottom:5px;">Unit</div>
+              <select id="edit-unit-${idx}" onchange="editQtyChanged(${idx})"
+                style="width:100%;background:var(--surf2);border:1.5px solid var(--border2);border-radius:10px;padding:10px 12px;color:var(--text1);font-size:14px;outline:none;font-family:inherit;appearance:none;">
+                ${['piece','katori','grams','slice','tbsp','cup','scoop','handful','glass','shot'].map(u=>
+                  `<option value="${u}" ${u===item.stepperUnit?'selected':''}>${u}</option>`
+                ).join('')}
+              </select>
+            </div>
+          </div>
+          <div style="font-size:11px;color:var(--text2);margin-bottom:6px;">Calories & macros (optional — auto-calculated if blank)</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:6px;margin-bottom:12px;">
+            <div>
+              <div style="font-size:10px;color:var(--text2);margin-bottom:4px;text-align:center;">kcal</div>
+              <input id="edit-kcal-${idx}" type="number" value="${item.kcal}"
+                style="width:100%;background:var(--surf2);border:1.5px solid rgba(200,240,77,0.3);border-radius:8px;padding:8px 4px;color:var(--accent);font-size:13px;font-weight:700;outline:none;font-family:inherit;text-align:center;"/>
+            </div>
+            <div>
+              <div style="font-size:10px;color:#4DFFA0;margin-bottom:4px;text-align:center;">protein g</div>
+              <input id="edit-p-${idx}" type="number" value="${item.protein}"
+                style="width:100%;background:var(--surf2);border:1.5px solid rgba(77,255,160,0.3);border-radius:8px;padding:8px 4px;color:#4DFFA0;font-size:13px;font-weight:700;outline:none;font-family:inherit;text-align:center;"/>
+            </div>
+            <div>
+              <div style="font-size:10px;color:var(--accent);margin-bottom:4px;text-align:center;">carbs g</div>
+              <input id="edit-c-${idx}" type="number" value="${item.carbs}"
+                style="width:100%;background:var(--surf2);border:1.5px solid rgba(200,240,77,0.3);border-radius:8px;padding:8px 4px;color:var(--accent);font-size:13px;font-weight:700;outline:none;font-family:inherit;text-align:center;"/>
+            </div>
+            <div>
+              <div style="font-size:10px;color:#FFB347;margin-bottom:4px;text-align:center;">fat g</div>
+              <input id="edit-f-${idx}" type="number" value="${item.fat}"
+                style="width:100%;background:var(--surf2);border:1.5px solid rgba(255,179,71,0.3);border-radius:8px;padding:8px 4px;color:#FFB347;font-size:13px;font-weight:700;outline:none;font-family:inherit;text-align:center;"/>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button onclick="saveEdit(${idx})"
+              style="flex:2;background:var(--accent);color:#000;border:none;border-radius:10px;padding:12px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;">
+              Save changes
+            </button>
+            <button onclick="removeItem(${idx})"
+              style="flex:1;background:var(--warn-dim);color:var(--warn);border:1px solid rgba(255,107,107,0.25);border-radius:10px;padding:12px;font-size:14px;cursor:pointer;font-family:inherit;">
+              Remove
+            </button>
+          </div>
+        </div>
+
       </div>`;
   });
 
@@ -1122,6 +1237,108 @@ function adjustQty(idx, delta) {
   document.getElementById('rt-p').textContent = tp.toFixed(1)+'g';
   document.getElementById('rt-c').textContent = tc.toFixed(1)+'g';
   document.getElementById('rt-f').textContent = tf.toFixed(1)+'g';
+}
+
+// ═══════════════════════════════════════
+// EDIT FUNCTIONS
+// ═══════════════════════════════════════
+function toggleEdit(idx) {
+  const collapsed = document.getElementById(`ri-collapsed-${idx}`);
+  const editView = document.getElementById(`ri-edit-${idx}`);
+  const isEditing = editView.style.display !== 'none';
+  collapsed.style.display = isEditing ? 'block' : 'none';
+  editView.style.display = isEditing ? 'none' : 'block';
+}
+
+function editQtyChanged(idx) {
+  // When qty or unit changes in edit mode, auto-recalculate from DB if available
+  const item = currentResults[idx];
+  const newQty = parseFloat(document.getElementById(`edit-qty-${idx}`).value) || 1;
+  const newUnit = document.getElementById(`edit-unit-${idx}`).value;
+
+  if (item.dbEntry) {
+    // Find unitG for the selected unit — use database unitG if same unit, else estimate
+    const unitG = newUnit === item.dbEntry.unit ? item.dbEntry.unitG : item.dbEntry.unitG;
+    const newG = newQty * unitG;
+    const r = newG / 100;
+    document.getElementById(`edit-kcal-${idx}`).value = Math.round(item.dbEntry.kcal * r);
+    document.getElementById(`edit-p-${idx}`).value = Math.round(item.dbEntry.p * r * 10) / 10;
+    document.getElementById(`edit-c-${idx}`).value = Math.round(item.dbEntry.c * r * 10) / 10;
+    document.getElementById(`edit-f-${idx}`).value = Math.round(item.dbEntry.f * r * 10) / 10;
+  }
+}
+
+function saveEdit(idx) {
+  const item = currentResults[idx];
+  const newName = document.getElementById(`edit-name-${idx}`).value.trim() || item.name;
+  const newQty = parseFloat(document.getElementById(`edit-qty-${idx}`).value) || item.stepperQty;
+  const newUnit = document.getElementById(`edit-unit-${idx}`).value;
+  const newKcal = parseFloat(document.getElementById(`edit-kcal-${idx}`).value) || item.kcal;
+  const newP = parseFloat(document.getElementById(`edit-p-${idx}`).value) || item.protein;
+  const newC = parseFloat(document.getElementById(`edit-c-${idx}`).value) || item.carbs;
+  const newF = parseFloat(document.getElementById(`edit-f-${idx}`).value) || item.fat;
+  const newG = newQty * (item.stepperUnitG || 100);
+
+  // Save to item
+  item.name = newName;
+  item.stepperQty = newQty;
+  item.stepperUnit = newUnit;
+  item.grams = newG;
+  item.kcal = Math.round(newKcal);
+  item.protein = Math.round(newP * 10) / 10;
+  item.carbs = Math.round(newC * 10) / 10;
+  item.fat = Math.round(newF * 10) / 10;
+  item.userEdited = true;
+
+  // Update collapsed view
+  document.getElementById(`ri-name-${idx}`).textContent = newName;
+  document.getElementById(`ri-kcal-${idx}`).textContent = item.kcal;
+  document.getElementById(`ri-p-${idx}`).textContent = item.protein + 'g';
+  document.getElementById(`ri-c-${idx}`).textContent = item.carbs + 'g';
+  document.getElementById(`ri-f-${idx}`).textContent = item.fat + 'g';
+  document.getElementById(`ri-g-${idx}`).textContent = Math.round(newG) + 'g';
+  document.getElementById(`ri-qty-${idx}`).textContent = `${newQty} ${newUnit}`;
+
+  // Close edit view
+  toggleEdit(idx);
+
+  // Recalculate totals
+  updateResultTotals();
+  showToast('Changes saved');
+}
+
+function removeItem(idx) {
+  currentResults.splice(idx, 1);
+  renderResults(currentResults);
+  showToast('Item removed');
+}
+
+function updateUnrecognised(idx) {
+  // Sync manual edits from unrecognised banner into item
+  const item = currentResults[idx];
+  const kcalEl = document.getElementById(`uf-kcal-${idx}`);
+  const pEl = document.getElementById(`uf-p-${idx}`);
+  const cEl = document.getElementById(`uf-c-${idx}`);
+  const fEl = document.getElementById(`uf-f-${idx}`);
+  if (kcalEl) item.kcal = parseFloat(kcalEl.value) || item.kcal;
+  if (pEl) item.protein = parseFloat(pEl.value) || item.protein;
+  if (cEl) item.carbs = parseFloat(cEl.value) || item.carbs;
+  if (fEl) item.fat = parseFloat(fEl.value) || item.fat;
+  item.userEdited = true;
+  updateResultTotals();
+}
+
+function updateResultTotals() {
+  let tk=0,tp=0,tc=0,tf=0;
+  currentResults.forEach(i=>{tk+=i.kcal;tp+=i.protein;tc+=i.carbs;tf+=i.fat;});
+  const ke=document.getElementById('rt-kcal');
+  const pe=document.getElementById('rt-p');
+  const ce=document.getElementById('rt-c');
+  const fe=document.getElementById('rt-f');
+  if(ke)ke.textContent=Math.round(tk)+' kcal';
+  if(pe)pe.textContent=tp.toFixed(1)+'g';
+  if(ce)ce.textContent=tc.toFixed(1)+'g';
+  if(fe)fe.textContent=tf.toFixed(1)+'g';
 }
 
 // ═══════════════════════════════════════
